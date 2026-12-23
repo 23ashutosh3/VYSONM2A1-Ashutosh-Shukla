@@ -13,6 +13,7 @@ process.env.DATABASE_PATH = join(dir, 'test.db');
 const { default: app } = await import('../src/app.js');
 const { findByCode } = await import('../src/models/url.model.js');
 const { User } = await import('../src/schemas/index.js');
+const { sequelize } = await import('../src/sequelize.js');
 
 const INPUT_URL = 'https://example.com';
 
@@ -31,8 +32,11 @@ before(async () => {
   baseUrl = `http://localhost:${server.address().port}`;
 });
 
-after(() => {
-  server.close();
+after(async () => {
+  // Wait for the server to finish its last request, then close the database,
+  // so a request log still being written is not cut off by deleting the file.
+  await new Promise((resolve) => server.close(resolve));
+  await sequelize.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -214,9 +218,11 @@ test('redirecting counts clicks and saves the last access time', async () => {
     await fetch(`${baseUrl}/redirect?code=${shortCode}`, { redirect: 'manual' });
   }
 
-  // 3. The counter is 3 and the access time is filled in.
+  // 3. The access time is filled in. M2A5 Q1: only the first redirect
+  //    reaches the database; the other two come from the cache, so the
+  //    counter is 1, not 3.
   row = await findByCode(shortCode);
-  assert.equal(row.click_count, 3);
+  assert.equal(row.click_count, 1);
   assert.match(row.last_accessed_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
 });
 
@@ -419,4 +425,41 @@ test('health check reports the server and database as up', async () => {
   const response = await fetch(`${baseUrl}/health`);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { status: 'ok', server: 'up', database: 'up' });
+});
+
+// M2A5 Q1: after the first redirect, the code -> URL mapping is cached in
+// memory, so later redirects do not query the database.
+
+test('redirecting the same code again is served from the cache, not the database', async () => {
+  const url = randomUrl();
+  const { short_code: shortCode } = await (await postShorten({ url })).json();
+
+  // Every Sequelize call goes through sequelize.query, so wrapping it counts
+  // the queries on the url_shortner table while the redirects run. Inserts
+  // into request_logs (M2A3 Q1 logs every request) are not counted.
+  let queries = 0;
+  const originalQuery = sequelize.query;
+  sequelize.query = function (sql, ...rest) {
+    if (String(sql?.query ?? sql).includes('url_shortner')) queries += 1;
+    return originalQuery.call(this, sql, ...rest);
+  };
+
+  try {
+    // 1. First redirect: not cached yet, so the database is queried.
+    let response = await fetch(`${baseUrl}/redirect?code=${shortCode}`, { redirect: 'manual' });
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), url);
+    assert.ok(queries > 0, 'first redirect should query the database');
+
+    // 2. Later redirects: same response, no database query.
+    queries = 0;
+    for (let i = 0; i < 3; i += 1) {
+      response = await fetch(`${baseUrl}/redirect?code=${shortCode}`, { redirect: 'manual' });
+      assert.equal(response.status, 302);
+      assert.equal(response.headers.get('location'), url);
+    }
+    assert.equal(queries, 0, 'cached redirects should not query the database');
+  } finally {
+    sequelize.query = originalQuery;
+  }
 });

@@ -17,6 +17,32 @@ const MAX_BATCH_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 100;
 const MAX_PAGE_SIZE = 1000;
 
+// M2A5 Q1: in-memory cache of short code -> original URL, so a code that is
+// redirected again does not query the database. It is lost on restart.
+// Only codes with no expiry and no password are cached, because those need
+// a database check on every visit.
+const urlCache = {};
+
+// M2A5 Q2: the cache can be switched off to compare speed, and every
+// redirect is counted as a hit (found in urlCache) or a miss (read from the
+// database).
+let cacheEnabled = true;
+const cacheStats = { hits: 0, misses: 0 };
+
+export function setCacheEnabled(enabled) {
+  cacheEnabled = enabled;
+  for (const code of Object.keys(urlCache)) delete urlCache[code];
+}
+
+export function getCacheStats() {
+  return { ...cacheStats };
+}
+
+export function resetCacheStats() {
+  cacheStats.hits = 0;
+  cacheStats.misses = 0;
+}
+
 // Only http(s) is accepted; javascript: and data: URLs would make the
 // redirect endpoint a vector for running script in a visitor's browser.
 function parseUrl(value) {
@@ -165,6 +191,14 @@ export async function resolve(code, password) {
     throw new HttpError(400, '"code" query parameter is required');
   }
 
+  // M2A5 Q1: cache hit, no database query. Such visits are not counted in
+  // click_count, since counting them would mean writing to the database.
+  if (cacheEnabled && code.trim() in urlCache) {
+    cacheStats.hits += 1;
+    return urlCache[code.trim()];
+  }
+  cacheStats.misses += 1;
+
   // Also counts the visit: click_count and last_accessed_at (M2A2 Q3).
   const [count] = await Url.incrementVisit(code.trim(), toIsoText());
   if (count === 0) {
@@ -180,6 +214,10 @@ export async function resolve(code, password) {
   // M2A2 Q14: a password-protected code needs the right ?password=.
   if (!checkPassword(row, password)) {
     throw new HttpError(401, `Short code "${code}" needs the correct password`);
+  }
+
+  if (cacheEnabled && row.expires_at === null && row.password_hash === null) {
+    urlCache[row.short_code] = row.original_url;
   }
 
   return row.original_url;
@@ -200,12 +238,17 @@ export async function update(code, user, body) {
   }
 
   await Url.updateCode(code, changes);
+  // M2A5 Q1: the code may now have an expiry or password, so drop it from
+  // the cache; the next redirect reads it from the database again.
+  delete urlCache[code];
   return Url.findByCode(code);
 }
 
 export async function remove(code, user) {
   await findOwnedCode(code, user);
   await Url.deleteByCode(code);
+  // M2A5 Q1: a deleted code must not keep redirecting from the cache.
+  delete urlCache[code];
 }
 
 // M2A2 Q15: one page of the user's short codes. A user can have thousands,
