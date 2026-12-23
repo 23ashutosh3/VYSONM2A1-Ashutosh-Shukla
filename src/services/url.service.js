@@ -186,6 +186,8 @@ export async function shortenBatch(user, urls) {
 }
 
 // Returns the URL to redirect to for this code.
+// M2A5 Q3: returns { url, cacheable }. cacheable is true when the code has
+// no expiry and no password, so the browser may cache the redirect too.
 export async function resolve(code, password) {
   if (typeof code !== 'string' || code.trim() === '') {
     throw new HttpError(400, '"code" query parameter is required');
@@ -195,7 +197,7 @@ export async function resolve(code, password) {
   // click_count, since counting them would mean writing to the database.
   if (cacheEnabled && code.trim() in urlCache) {
     cacheStats.hits += 1;
-    return urlCache[code.trim()];
+    return { url: urlCache[code.trim()], cacheable: true };
   }
   cacheStats.misses += 1;
 
@@ -216,11 +218,12 @@ export async function resolve(code, password) {
     throw new HttpError(401, `Short code "${code}" needs the correct password`);
   }
 
-  if (cacheEnabled && row.expires_at === null && row.password_hash === null) {
+  const cacheable = row.expires_at === null && row.password_hash === null;
+  if (cacheEnabled && cacheable) {
     urlCache[row.short_code] = row.original_url;
   }
 
-  return row.original_url;
+  return { url: row.original_url, cacheable };
 }
 
 // M2A2 Q13: the owner edits expires_at. A time in the past makes the code

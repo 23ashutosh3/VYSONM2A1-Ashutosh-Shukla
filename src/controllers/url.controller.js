@@ -1,6 +1,9 @@
 import * as UrlService from "../services/url.service.js";
 import * as HealthService from "../services/health.service.js";
 
+// M2A5 Q3: how long the browser may reuse a redirect (1 hour).
+const BROWSER_CACHE_SECONDS = 3600;
+
 // Controllers only read the request, call a service and shape the response.
 // async because the services return promises. Express 5 forwards a rejected
 // promise (e.g. an HttpError from a service) to the error handler, so no
@@ -66,8 +69,15 @@ export async function shortenBatch(req, res) {
 }
 
 export async function redirect(req, res) {
-  const target = await UrlService.resolve(req.query.code, req.query.password);
-  res.redirect(302, target);
+  const { url, cacheable } = await UrlService.resolve(req.query.code, req.query.password);
+
+  // M2A5 Q3: the browser keeps this redirect for an hour, so opening the same
+  // short link again goes straight to the URL without calling the server.
+  // private: only the user's browser caches it, not shared caches or CDNs.
+  // Codes with an expiry or password are never cached (no-store), because
+  // the server must check them on every visit.
+  res.set("Cache-Control", cacheable ? `private, max-age=${BROWSER_CACHE_SECONDS}` : "no-store");
+  res.redirect(302, url);
 }
 
 export async function update(req, res) {

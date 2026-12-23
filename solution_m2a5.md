@@ -67,3 +67,44 @@ The cache now counts each redirect:
 **Why the hit ratio is 99%, not 100%:** the first call can't be a hit, because nothing is cached yet. It reads from the database and fills the cache, and the other 99 calls are hits. Hit ratio = 99 / (99 + 1) = 99%.
 
 **Note:** each database lookup is 2 SQL queries: one updates `click_count` and one reads the row. So the script shows 200 queries without the cache and 2 with it, which is 100 lookups vs 1.
+
+## Q3
+
+> [Q3] Set an appropriate header so that the browser caches the short code on user's end and the request does not hit the server. Verify it by checking the network tab in developer tools. Share a screenshot as well.
+
+**Summary:** `/redirect` now sends `Cache-Control: private, max-age=3600`. The browser keeps the 302 redirect for 1 hour, so opening the same short link again goes straight to the original URL, and the request never reaches the server.
+
+**Header:**
+
+```
+HTTP/1.1 302 Found
+Cache-Control: private, max-age=3600
+Location: https://example.com
+```
+
+- **`max-age=3600`:** the browser may reuse the redirect for 3600 seconds (1 hour) without asking the server.
+- **`private`:** only the user's own browser may cache it, not shared caches such as a CDN or proxy.
+
+**Codes that are not cached:** a code with a password or an expiry date gets `Cache-Control: no-store`. The server must check the password or the expiry on every visit, so the browser must not skip it. These are the same codes the Q1 server cache leaves out.
+
+**Code:** [src/controllers/url.controller.js](src/controllers/url.controller.js) sets the header. `resolve` in [src/services/url.service.js](src/services/url.service.js) now returns `{ url, cacheable }`.
+
+
+## Q4
+
+> [Q4] What if you don't want the data to be cached at all on the client's end?
+
+**Answer:** send `Cache-Control: no-store`.
+
+Send Cache-Control: no-store. It tells the browser, and any proxy or CDN in between, not to save the response anywhere. Every visit to the short link then reaches the server, and the Network tab shows a plain 302 each time instead of (disk cache).
+
+| Header | What the browser does |
+|---|---|
+| `no-store` | Saves nothing. Every request goes to the server. |
+| `no-cache` | Saves the response, but asks the server before each reuse. It still caches, so it is not the answer here. |
+| `max-age=0` | Saves it, but it goes stale at once, so the browser asks the server again. |
+| `private` | Only shared caches (CDN, proxy) are stopped. The browser still caches. |
+
+Old HTTP/1.0 caches don't understand `Cache-Control`. If they need to be covered too, `Pragma: no-cache` and `Expires: 0` can be sent alongside it.
+
+
