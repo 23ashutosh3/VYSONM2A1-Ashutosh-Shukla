@@ -9,6 +9,8 @@ import { join } from 'node:path';
 // A throwaway database, so the committed data/url_shortener.db is untouched.
 const dir = mkdtempSync(join(tmpdir(), 'cache-bench-'));
 process.env.DATABASE_PATH = join(dir, 'bench.db');
+// M2A5 Q8: 200 requests from one IP would hit the rate limit.
+process.env.RATE_LIMIT_MAX = '100000';
 
 const { default: app } = await import('../src/app.js');
 const { sequelize } = await import('../src/sequelize.js');

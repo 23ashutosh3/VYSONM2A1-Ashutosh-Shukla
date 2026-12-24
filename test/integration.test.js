@@ -9,6 +9,9 @@ import { join } from 'node:path';
 // never touches the committed data/url_shortener.db file.
 const dir = mkdtempSync(join(tmpdir(), 'url-shortener-test-'));
 process.env.DATABASE_PATH = join(dir, 'test.db');
+// M2A5 Q8: these tests send many requests from one IP; the rate limit has its
+// own tests in rateLimit.test.js.
+process.env.RATE_LIMIT_MAX = '100000';
 
 const { default: app } = await import('../src/app.js');
 const { findByCode } = await import('../src/models/url.model.js');

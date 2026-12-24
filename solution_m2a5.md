@@ -177,3 +177,49 @@ The test passes with the in-memory cache and with Redis (`REDIS_URL=redis://loca
 | Repeated bad codes | 1 database query, then 404 from the cache | A database query every time |
 | A code created later | Works, because create deletes the entry (and the TTL expires it anyway) | Works |
 | Memory | Grows with bad codes, limited by the TTL and `maxmemory` | No extra use |
+
+## Q8
+
+> [Q8] Implement basic rate limiting using IP address. Return appropriate HTTP status code when limit is exceeded. Write tests.
+
+**Summary:** each IP address can make **100 requests per minute**. Request 101 in the same minute gets **`429 Too Many Requests`**. The count is kept in Redis.
+
+**How it works** ([src/middleware/rateLimit.js](src/middleware/rateLimit.js)):
+
+1. Read the client's IP from the request (`req.ip`).
+2. `INCR ratelimit:<ip>` in Redis, which adds 1 to that IP's counter.
+3. On the first request (count = 1), `EXPIRE ratelimit:<ip> 60` sets a TTL of 1 minute, so the counter deletes itself after a minute and counting starts again from 0.
+4. If the count is over 100, stop the request with **429**. Otherwise let it through.
+
+**Response when the limit is exceeded:**
+
+```
+HTTP/1.1 429 Too Many Requests
+X-RateLimit-Limit: 100
+X-RateLimit-Remaining: 0
+Retry-After: 59
+
+{"error":"Too many requests, please try again later"}
+```
+
+- **`429`** is the HTTP status code meant for "too many requests".
+- **`Retry-After`** tells the client how many seconds until it can try again (the counter's remaining TTL).
+- **`X-RateLimit-Limit`** and **`X-RateLimit-Remaining`** are sent on every response, so a client can see how many requests it has left.
+
+**Where it runs:** in [src/app.js](src/app.js), for every endpoint, after the request logger (so blocked requests are still logged) and before the routes (so blocked requests never reach the database).
+
+**Settings:** `RATE_LIMIT_MAX` (default `100`) and `RATE_LIMIT_WINDOW_SECONDS` (default `60`).
+
+**Without `REDIS_URL`**, the counter is kept in memory with the same rules (used by the tests). **If Redis is down**, requests are let through instead of blocking every user.
+
+**Tests** ([test/rateLimit.test.js](test/rateLimit.test.js)) use a limit of 3 requests per 2 seconds so they run fast:
+
+1. **An IP over the limit gets 429:** requests 1 to 3 get 200 with `X-RateLimit-Remaining` 2, 1, 0. Request 4 gets 429 with a `Retry-After` header.
+2. **Each IP has its own limit:** after one IP is blocked, another IP still gets 200.
+3. **The limit resets after the window ends:** a blocked IP gets 200 again after 2 seconds, once the counter's TTL is over.
+
+The tests set a different `X-Forwarded-For` IP for each test, because `app.js` trusts that header (as needed behind Vercel's proxy).
+
+The other tests ([test/integration.test.js](test/integration.test.js)) and the Q2 benchmark send many requests from one IP, so they set a very high `RATE_LIMIT_MAX`.
+
+**Verified with Redis:** 101 requests to `/health` from one machine gave 100 × `200` and 1 × `429`, and Redis held `ratelimit:::1 = 102, TTL 59s`. `::1` is localhost's IPv6 address, and the count is 102 because one more request was sent to read the headers.

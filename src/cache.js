@@ -84,6 +84,33 @@ export async function clear() {
   }
 }
 
+// M2A5 Q8: adds 1 to a counter and returns { count, ttl } (ttl = seconds
+// until it resets). The first increment starts the TTL, so the counter
+// disappears ttlSeconds later and counting starts again from 0.
+// Returns null if Redis fails, so the caller can let the request through.
+const counters = new Map(); // in-memory fallback: key -> { count, resetAt }
+
+export async function increment(key, ttlSeconds) {
+  if (!redis) {
+    const now = Date.now();
+    let entry = counters.get(key);
+    if (!entry || entry.resetAt <= now) {
+      entry = { count: 0, resetAt: now + ttlSeconds * 1000 };
+      counters.set(key, entry);
+    }
+    entry.count += 1;
+    return { count: entry.count, ttl: Math.ceil((entry.resetAt - now) / 1000) };
+  }
+  try {
+    const count = await redis.incr(key);
+    if (count === 1) await redis.expire(key, ttlSeconds);
+    const ttl = await redis.ttl(key);
+    return { count, ttl: ttl > 0 ? ttl : ttlSeconds };
+  } catch {
+    return null;
+  }
+}
+
 export async function close() {
   if (redis?.isOpen) await redis.quit();
 }
