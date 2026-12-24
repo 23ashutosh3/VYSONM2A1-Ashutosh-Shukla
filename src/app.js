@@ -3,7 +3,7 @@ import routes from './routes/index.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { blacklist } from './middleware/blacklist.js';
-import { rateLimit } from './middleware/rateLimit.js';
+import { rateLimit, byIp } from './middleware/rateLimit.js';
 import { responseTime } from './middleware/responseTime.js';
 import { timed, logMiddlewareTimings } from './middleware/middlewareTimer.js';
 import { reportToSentry } from './middleware/observability.js';
@@ -36,6 +36,8 @@ app.use(
   timed(
     'rateLimit',
     rateLimit({
+      name: 'ip',
+      keyOf: byIp,
       max: Number(process.env.RATE_LIMIT_MAX ?? 100),
       windowSeconds: Number(process.env.RATE_LIMIT_WINDOW_SECONDS ?? 60),
     }),

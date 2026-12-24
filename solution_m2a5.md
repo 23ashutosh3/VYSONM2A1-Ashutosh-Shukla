@@ -187,8 +187,8 @@ The test passes with the in-memory cache and with Redis (`REDIS_URL=redis://loca
 **How it works** ([src/middleware/rateLimit.js](src/middleware/rateLimit.js)):
 
 1. Read the client's IP from the request (`req.ip`).
-2. `INCR ratelimit:<ip>` in Redis, which adds 1 to that IP's counter.
-3. On the first request (count = 1), `EXPIRE ratelimit:<ip> 60` sets a TTL of 1 minute, so the counter deletes itself after a minute and counting starts again from 0.
+2. `INCR ratelimit:ip:<ip>` in Redis, which adds 1 to that IP's counter.
+3. On the first request (count = 1), `EXPIRE ratelimit:ip:<ip> 60` sets a TTL of 1 minute, so the counter deletes itself after a minute and counting starts again from 0.
 4. If the count is over 100, stop the request with **429**. Otherwise let it through.
 
 **Response when the limit is exceeded:**
@@ -222,4 +222,50 @@ The tests set a different `X-Forwarded-For` IP for each test, because `app.js` t
 
 The other tests ([test/integration.test.js](test/integration.test.js)) and the Q2 benchmark send many requests from one IP, so they set a very high `RATE_LIMIT_MAX`.
 
-**Verified with Redis:** 101 requests to `/health` from one machine gave 100 × `200` and 1 × `429`, and Redis held `ratelimit:::1 = 102, TTL 59s`. `::1` is localhost's IPv6 address, and the count is 102 because one more request was sent to read the headers.
+**Verified with Redis:** 101 requests to `/health` from one machine gave 100 × `200` and 1 × `429`, and Redis held `ratelimit:::1 = 102, TTL 59s` (now named `ratelimit:ip:::1`, see Q9). `::1` is localhost's IPv6 address, and the count is 102 because one more request was sent to read the headers.
+
+## Q9
+
+> [Q9] We can set different limits for different endpoints. Let's do the following:
+>
+> - Max 10 requests per second per user for `/shorten`.
+> - Max 50 requests per second per user for `/redirect`.
+>
+> In Q8, we did IP-based limits. Here, let's do API key-based limits.
+
+**Summary:** `POST /shorten` allows **10 requests per second** per API key, and `GET /redirect` allows **50 requests per second** per API key. Over the limit, the response is **429 Too Many Requests**, as in Q8.
+
+**How it works:** the Q8 middleware ([src/middleware/rateLimit.js](src/middleware/rateLimit.js)) now takes two extra options:
+
+- **`keyOf`:** who is counted. `byIp` reads the IP (Q8), and `byApiKey` reads the `x-api-key` header (Q9).
+- **`name`:** which limit is counted, so `/shorten` and `/redirect` each have their own counter.
+
+The limits are added to the two routes in [src/routes/index.js](src/routes/index.js), with a window of 1 second:
+
+| Endpoint | Limit | Redis counter (TTL 1 s) |
+|---|---|---|
+| `POST /shorten` | 10 / second per user | `ratelimit:shorten:key:<hash of api key>` |
+| `GET /redirect` | 50 / second per user | `ratelimit:redirect:key:<hash of api key>` |
+| every endpoint (Q8) | 100 / minute per IP | `ratelimit:ip:<ip>` |
+
+- **Per user, not per IP:** two users on the same IP (an office, or a mobile network) each get their own 10 and 50.
+- **The API key is hashed** (SHA-256) before it is used in the Redis key, so the raw key is never stored in Redis.
+- **Requests without an API key** are counted by IP instead (`ratelimit:shorten:ip:<ip>`). This covers an anonymous `/shorten` (the key is optional there) and a visitor opening a short link, who has no API key.
+- **The Q8 per-IP limit still applies on top of this**, so a request must be within both limits.
+
+**Settings:** `RATE_LIMIT_SHORTEN_PER_SECOND` (default `10`) and `RATE_LIMIT_REDIRECT_PER_SECOND` (default `50`).
+
+**Tests** ([test/apiKeyRateLimit.test.js](test/apiKeyRateLimit.test.js)) use the real limits, 10 and 50. Requests are sent at the same time, so they land in the same second.
+
+1. **`/shorten`:** 11 requests from one user give 10 × `201` and 1 × `429`.
+2. **`/redirect`:** 51 requests from one user give 50 × `302` and 1 × `429`.
+3. **Per API key, not per IP:** after one user is blocked on `/shorten`, another user from the same IP still gets `201`.
+4. **Each endpoint has its own limit:** a user blocked on `/shorten` can still use `/redirect`.
+5. **The limit resets after one second:** a blocked user gets `201` again after 1.1 seconds.
+
+All tests pass with the in-memory counter and with Redis (checked 3 times in a row).
+
+**Limitations:**
+
+- **Made-up API keys:** the key is not checked against the database before counting, to avoid a database query on every request. A client sending a different made-up key each time gets a new counter each time. The Q8 per-IP limit (100 per minute) still stops that client.
+- **The two limits overlap:** the per-IP limit of 100 per minute is much lower than 50 per second. One user on one IP can briefly reach 50 per second on `/redirect`, but only until their IP has used its 100 requests for that minute. To let users keep up 50 per second, the per-IP limit would need to be raised with `RATE_LIMIT_MAX`.

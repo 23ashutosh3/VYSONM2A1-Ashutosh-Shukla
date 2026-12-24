@@ -11,6 +11,8 @@ const dir = mkdtempSync(join(tmpdir(), 'cache-bench-'));
 process.env.DATABASE_PATH = join(dir, 'bench.db');
 // M2A5 Q8: 200 requests from one IP would hit the rate limit.
 process.env.RATE_LIMIT_MAX = '100000';
+// M2A5 Q9: and 100 redirects in well under a second would hit 50/second.
+process.env.RATE_LIMIT_REDIRECT_PER_SECOND = '100000';
 
 const { default: app } = await import('../src/app.js');
 const { sequelize } = await import('../src/sequelize.js');
