@@ -152,3 +152,28 @@ Old HTTP/1.0 caches don't understand `Cache-Control`. If they need to be covered
 3. `PATCH` with `password: null`: the next redirect returns **302** with **0 database queries**, so the update put the code back in the cache.
 
 The test passes with the in-memory cache and with Redis (`REDIS_URL=redis://localhost:6379`).
+
+## Q7
+
+> [Q7] Suppose the short code does not exist yet. Would you cache this piece of information? Why / why not?
+
+**Answer:** yes, but only for a short time (a TTL of about 60 seconds), and the entry is removed as soon as that code is created. This is called **negative caching**: the cache remembers "this code does not exist" as well as "this code points to this URL".
+
+**Why cache it:**
+
+- **The database is protected from repeated misses.** Right now a code that doesn't exist is never cached, so every request for it goes to the database. A bot or attacker can send thousands of random codes such as `/redirect?code=aaaa1111`, and every one is a database query that the cache can't stop. This is called *cache penetration*.
+- **The same wrong link is often requested again and again.** A typo in a shared link, or a deleted link that is still posted somewhere, gets hit by many people. With negative caching, only the first request reaches the database.
+- **A 404 from the cache is as fast as a hit.** For example, `SET notfound:<code> 1 EX 60` in Redis, and the next requests return 404 without a query.
+
+**Why only for a short time, and why remove it on create:**
+
+- **The code can exist later.** With `custom_code`, a user can create the exact code that just returned 404. If "does not exist" stayed cached, the new link would keep returning 404. So `POST /shorten` (and the batch endpoint) must delete `notfound:<code>` when a code is created, and the TTL is a safety net if that delete ever fails.
+- **Random codes can fill the cache.** An attacker sending millions of different random codes would create millions of "not found" entries. A short TTL makes them expire on their own, and Redis `maxmemory` with an eviction policy (such as `allkeys-lru`) stops them from using up all the memory.
+
+**When I would not cache it:** if almost every miss is a different random code, a negative cache only adds entries that are never read again. For a public URL shortener, though, typos, deleted links and bots repeating the same codes are common, so a short-lived negative cache is worth it.
+
+| | Cache "not found" | Don't cache it |
+|---|---|---|
+| Repeated bad codes | 1 database query, then 404 from the cache | A database query every time |
+| A code created later | Works, because create deletes the entry (and the TTL expires it anyway) | Works |
+| Memory | Grows with bad codes, limited by the TTL and `maxmemory` | No extra use |
