@@ -108,3 +108,47 @@ Send Cache-Control: no-store. It tells the browser, and any proxy or CDN in betw
 Old HTTP/1.0 caches don't understand `Cache-Control`. If they need to be covered too, `Pragma: no-cache` and `Expires: 0` can be sent alongside it.
 
 
+
+## Q5
+
+> [Q5] Use Redis to cache the data such that the cache still remains in place after the server is restarted for any reason.
+
+
+**Endpoints that use Redis:** only `/redirect` reads from the cache. `PATCH` and `DELETE` remove a code from it, so it never keeps an old URL.
+
+| Endpoint | What it does with Redis |
+|---|---|
+| `GET /redirect?code=...` | `GET url:<code>`. **Hit:** redirects without the database. **Miss:** reads the database, then `SET url:<code> <url>` so the next visit is a hit. |
+| `PATCH /shorten/:code` | `DEL url:<code>`, because the code may now have a password or an expiry date, which must be checked in the database. |
+| `DELETE /shorten/:code` | `DEL url:<code>`, so a deleted link stops redirecting. |
+
+**Not using Redis:** `POST /shorten`, `POST /shorten/batch`, `GET /urls` and `GET /health`. A new code is cached on its first redirect, not when it is created.
+
+**Never cached:** codes with a password or an expiry date, even on `/redirect`. They are always read from the database.
+
+## Q6
+
+> [Q6] Handle the case when a short code is updated, update the entry in cache as well.
+
+**Summary:** `PATCH /shorten/:code` now updates the code's cache entry to match the new row, instead of only deleting it.
+
+**Before:** an update always deleted the code from the cache, so the next redirect had to read the database again, even if the code could still be cached.
+
+**Now:** after the update, the new row is read once, and the cache is set to match it.
+
+| After the update the code has… | Cache (Redis) |
+|---|---|
+| no password and no expiry | `SET url:<code> <url>`: the entry is written again, so the next redirect is a cache hit |
+| a password or an expiry date | `DEL url:<code>`: the entry is removed, because it must be checked in the database on every redirect |
+
+`PATCH` can only change `expires_at` and `password`, not the URL. So the important case is a code that gets a password or an expiry. Its old cache entry must go, or the cache would keep redirecting without checking it.
+
+**Code:** `update()` in [src/services/url.service.js](src/services/url.service.js).
+
+**Test:** "updating a short code updates its cache entry".
+
+1. Redirect once: the code is cached.
+2. `PATCH` with a password: the redirect without the password now returns **401**, so the old cached entry was not used.
+3. `PATCH` with `password: null`: the next redirect returns **302** with **0 database queries**, so the update put the code back in the cache.
+
+The test passes with the in-memory cache and with Redis (`REDIS_URL=redis://localhost:6379`).

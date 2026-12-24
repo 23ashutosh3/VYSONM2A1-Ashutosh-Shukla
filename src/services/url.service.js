@@ -243,10 +243,19 @@ export async function update(code, user, body) {
   }
 
   await Url.updateCode(code, changes);
-  // M2A5 Q1: the code may now have an expiry or password, so drop it from
-  // the cache; the next redirect reads it from the database again.
-  await cache.remove(code);
-  return Url.findByCode(code);
+  const updated = await Url.findByCode(code);
+
+  // M2A5 Q6: update the cache entry to match the new row. A code that still
+  // has no expiry and no password is cached with its URL right away; one
+  // that now has an expiry or password is removed, because it must be
+  // checked in the database on every redirect.
+  if (cacheEnabled && updated.expires_at === null && updated.password_hash === null) {
+    await cache.set(code, updated.original_url);
+  } else {
+    await cache.remove(code);
+  }
+
+  return updated;
 }
 
 export async function remove(code, user) {
