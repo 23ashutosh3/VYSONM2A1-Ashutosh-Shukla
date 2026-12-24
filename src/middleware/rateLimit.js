@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { HttpError } from './errorHandler.js';
 import * as cache from '../cache.js';
+import * as UserService from '../services/user.service.js';
 
 // M2A5 Q8: rate limiting. Each request increments a Redis counter
 // ratelimit:<name>:<id>. The first request sets a TTL of one window, so the
@@ -21,8 +22,14 @@ export function rateLimit({ name, max, windowSeconds, keyOf }) {
     // Redis is down: let the request through rather than block everyone.
     if (result === null) return next();
 
-    res.set('X-RateLimit-Limit', String(max));
-    res.set('X-RateLimit-Remaining', String(Math.max(0, max - result.count)));
+    // M2A5 Q10: a request can pass several limits (per IP, per endpoint,
+    // free plan). The headers show the one with the fewest requests left.
+    const remaining = Math.max(0, max - result.count);
+    const shown = res.get('X-RateLimit-Remaining');
+    if (shown === undefined || remaining < Number(shown)) {
+      res.set('X-RateLimit-Limit', String(max));
+      res.set('X-RateLimit-Remaining', String(remaining));
+    }
 
     if (result.count > max) {
       res.set('Retry-After', String(result.ttl));
@@ -47,4 +54,17 @@ export function byApiKey(req) {
   const apiKey = req.get('x-api-key');
   if (!apiKey) return `ip:${req.ip}`;
   return `key:${createHash('sha256').update(apiKey).digest('hex').slice(0, 32)}`;
+}
+
+// M2A5 Q10: users on the "free" plan may make `max` requests per
+// `windowSeconds` in total, across every endpoint, counted by API key.
+// Other plans (hobby, enterprise) and requests without a valid key skip it.
+export function freePlanLimit({ max, windowSeconds }) {
+  const limit = rateLimit({ name: 'free', keyOf: byApiKey, max, windowSeconds });
+
+  return async function freePlanLimiter(req, res, next) {
+    const user = await UserService.findByApiKey(req.get('x-api-key'));
+    if (user?.tier !== 'free') return next();
+    return limit(req, res, next);
+  };
 }

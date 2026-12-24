@@ -26,10 +26,12 @@ export const User = sequelize.define(
     },
     // M2A2 Q12: "hobby" by default; "enterprise" is set manually in the
     // users table for now and allows bulk creation.
+    // M2A5 Q10: "free" is limited to 5 requests per 60 seconds.
     tier: {
       type: DataTypes.TEXT,
       allowNull: false,
       defaultValue: 'hobby',
+      validate: { isIn: [['free', 'hobby', 'enterprise']] },
     },
     // literal() makes this a database default, so rows inserted with plain
     // SQL get a timestamp too, not only rows created through Sequelize.
