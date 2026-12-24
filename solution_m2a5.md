@@ -269,3 +269,42 @@ All tests pass with the in-memory counter and with Redis (checked 3 times in a r
 
 - **Made-up API keys:** the key is not checked against the database before counting, to avoid a database query on every request. A client sending a different made-up key each time gets a new counter each time. The Q8 per-IP limit (100 per minute) still stops that client.
 - **The two limits overlap:** the per-IP limit of 100 per minute is much lower than 50 per second. One user on one IP can briefly reach 50 per second on `/redirect`, but only until their IP has used its 100 requests for that minute. To let users keep up 50 per second, the per-IP limit would need to be raised with `RATE_LIMIT_MAX`.
+
+## Q10
+
+> [Q10] Remember we had a hobby and enterprise plan? Let's add a "free" plan now where the allowed limit is 5 requests per 60 seconds to prevent API abuse.
+
+**Summary:** a user on the new **free** plan can make **5 requests per 60 seconds** in total, across every endpoint. Request 6 gets **429 Too Many Requests**, with a `Retry-After` header saying when the 60 seconds are up. Hobby and enterprise users are not affected.
+
+**The plan:** the `tier` column of `users` now allows `free`, `hobby` and `enterprise` ([src/schemas/user.schema.js](src/schemas/user.schema.js)). Any other value is rejected. `hobby` is still the default, and a user is moved to `free` by setting `tier = 'free'` in the `users` table, the same way as `enterprise`.
+
+**How it works** (`freePlanLimit` in [src/middleware/rateLimit.js](src/middleware/rateLimit.js), added in [src/app.js](src/app.js)):
+
+1. Look up the user by the `x-api-key` header.
+2. If the user is not on the free plan (hobby, enterprise, or no valid key), skip this limit.
+3. If they are on the free plan, use the Q8/Q9 rate limiter: `INCR ratelimit:free:key:<hash of api key>` in Redis, with a TTL of 60 seconds. Over 5 gives 429.
+
+| Plan | Limit |
+|---|---|
+| free | **5 requests / 60 s in total** (plus the Q8 and Q9 limits) |
+| hobby | Q9: 10 / s on `/shorten`, 50 / s on `/redirect` (plus Q8) |
+| enterprise | same as hobby, plus bulk creation |
+
+**One count for all endpoints:** the free limit counts every request together, so for example 3 on `/shorten` and 2 on `/urls` use up the 5.
+
+**Headers show the tightest limit:** a request can pass several limits (per IP, per endpoint, free plan). `X-RateLimit-Limit` and `X-RateLimit-Remaining` now show the limit with the fewest requests left. For a free user that is `5` and the count goes `4, 3, 2, 1, 0`.
+
+**Settings:** `RATE_LIMIT_FREE_MAX` (default `5`) and `RATE_LIMIT_FREE_WINDOW_SECONDS` (default `60`).
+
+**Verified** (one script run, with the in-memory counter and with Redis):
+
+| Check | Result |
+|---|---|
+| Free user, 6 × `/shorten` | 5 × `201` (remaining 4/5 → 0/5), then `429` with `Retry-After: 60` |
+| Free user, 3 × `/shorten` + 3 × `/urls` | `201 201 201 200 200 429` |
+| Hobby user, 8 × `/shorten` | 8 × `201` |
+| Enterprise user, 8 × `/shorten` | 8 × `201` |
+| Create a user with `tier = 'premium'` | rejected (`SequelizeValidationError`) |
+| Redis | counter stored as `ratelimit:free:key:<hash>` |
+
+**Cost:** to know a user's plan, each request that sends an API key now looks up the user in the database once.
