@@ -7,6 +7,7 @@ import * as User from '../models/user.model.js';
 import { HttpError } from '../middleware/errorHandler.js';
 import { checkPassword, hashPassword } from '../utils/password.js';
 import { isExpired, toIsoText } from '../utils/time.js';
+import * as cache from '../cache.js';
 
 // The rules of the URL shortener. Controllers pass in the raw request values
 // and get back rows; the models below only run queries.
@@ -17,21 +18,21 @@ const MAX_BATCH_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 100;
 const MAX_PAGE_SIZE = 1000;
 
-// M2A5 Q1: in-memory cache of short code -> original URL, so a code that is
-// redirected again does not query the database. It is lost on restart.
+// M2A5 Q1: cache of short code -> original URL, so a code that is
+// redirected again does not query the database.
+// M2A5 Q5: the cache lives in Redis (src/cache.js), so it survives a restart.
 // Only codes with no expiry and no password are cached, because those need
 // a database check on every visit.
-const urlCache = {};
 
 // M2A5 Q2: the cache can be switched off to compare speed, and every
-// redirect is counted as a hit (found in urlCache) or a miss (read from the
+// redirect is counted as a hit (found in the cache) or a miss (read from the
 // database).
 let cacheEnabled = true;
 const cacheStats = { hits: 0, misses: 0 };
 
-export function setCacheEnabled(enabled) {
+export async function setCacheEnabled(enabled) {
   cacheEnabled = enabled;
-  for (const code of Object.keys(urlCache)) delete urlCache[code];
+  await cache.clear();
 }
 
 export function getCacheStats() {
@@ -195,9 +196,10 @@ export async function resolve(code, password) {
 
   // M2A5 Q1: cache hit, no database query. Such visits are not counted in
   // click_count, since counting them would mean writing to the database.
-  if (cacheEnabled && code.trim() in urlCache) {
+  const cached = cacheEnabled ? await cache.get(code.trim()) : null;
+  if (cached !== null) {
     cacheStats.hits += 1;
-    return { url: urlCache[code.trim()], cacheable: true };
+    return { url: cached, cacheable: true };
   }
   cacheStats.misses += 1;
 
@@ -220,7 +222,7 @@ export async function resolve(code, password) {
 
   const cacheable = row.expires_at === null && row.password_hash === null;
   if (cacheEnabled && cacheable) {
-    urlCache[row.short_code] = row.original_url;
+    await cache.set(row.short_code, row.original_url);
   }
 
   return { url: row.original_url, cacheable };
@@ -243,7 +245,7 @@ export async function update(code, user, body) {
   await Url.updateCode(code, changes);
   // M2A5 Q1: the code may now have an expiry or password, so drop it from
   // the cache; the next redirect reads it from the database again.
-  delete urlCache[code];
+  await cache.remove(code);
   return Url.findByCode(code);
 }
 
@@ -251,7 +253,7 @@ export async function remove(code, user) {
   await findOwnedCode(code, user);
   await Url.deleteByCode(code);
   // M2A5 Q1: a deleted code must not keep redirecting from the cache.
-  delete urlCache[code];
+  await cache.remove(code);
 }
 
 // M2A2 Q15: one page of the user's short codes. A user can have thousands,

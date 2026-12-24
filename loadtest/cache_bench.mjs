@@ -13,6 +13,7 @@ process.env.DATABASE_PATH = join(dir, 'bench.db');
 const { default: app } = await import('../src/app.js');
 const { sequelize } = await import('../src/sequelize.js');
 const cache = await import('../src/services/url.service.js');
+const { CACHE_BACKEND, close: closeCache } = await import('../src/cache.js');
 
 const CALLS = 100;
 
@@ -37,7 +38,7 @@ const created = await fetch(`${base}/shorten`, {
 const { short_code: code } = await created.json();
 
 async function run(label, enabled) {
-  cache.setCacheEnabled(enabled);
+  await cache.setCacheEnabled(enabled);
   cache.resetCacheStats();
   dbCalls = 0;
 
@@ -66,6 +67,7 @@ async function run(label, enabled) {
 
 const without = await run('without cache', false);
 const withCache = await run('with cache', true);
+console.log(`Cache: ${CACHE_BACKEND}`);
 console.table([without, withCache]);
 
 const saved = without['total ms'] - withCache['total ms'];
@@ -77,4 +79,5 @@ console.log(
 sequelize.query = originalQuery;
 await new Promise((resolve) => server.close(resolve));
 await sequelize.close();
+await closeCache();
 rmSync(dir, { recursive: true, force: true });
